@@ -662,6 +662,36 @@ ERROR_REGISTRY: dict[ErrorCode, ErrorDefinition] = {
                leaves this syntax block incomplete. Put a `]` to close 
                the deal before my parser gets lost in an endless hallway!")"""
     ),
+
+    ErrorCode.E2036 : ErrorDefinition(
+      error_code=ErrorCode.E2036,
+      severity=Severity.ERROR,
+      message="Expected `,` or `]` after array literal element.",
+      note="""
+      In Zonetic, array literal elements must be strictly separated by commas
+      or closed with a closing bracket `]`. You cannot simply place elements 
+      next to each other. Trailing commas right before the `]` are allowed.""",
+      zonny="""
+      [ o_O] <("Hey, what's `{token}` doing just sitting there? 
+               In an array literal, elements need a comma `,` to separate 
+               them or a `]` to seal the container. Don't leave them 
+               clumped together like unorganized register data!")"""
+    ),
+
+    ErrorCode.E2037 : ErrorDefinition(
+      error_code=ErrorCode.E2037,
+      severity=Severity.ERROR,
+      message="Empty array literals are not allowed.",
+      note="""
+      In Zonetic, arrays must have a fixed, known size and elements allocated 
+      at compile time. An empty array literal `[]` has no elements, making 
+      it impossible to infer its underlying type or allocate storage.""",
+      zonny="""
+      [ >_<] <("An empty array `[]`? I can't build a memory block for 
+               absolutely nothing! In Zonetic, arrays need substance. 
+               Give me at least one element so I know what type of data 
+               we are tracking here!")"""
+    ),
         
     ErrorCode.E3001 : ErrorDefinition(
       error_code=ErrorCode.E3001,
@@ -1432,6 +1462,21 @@ ERROR_REGISTRY: dict[ErrorCode, ErrorDefinition] = {
       [ >_<] <("Hey! You're trying to use a `{type}` as a map coordinate! 
                Memory offsets don't work with fractions or text. 
                Give me a proper whole number inside those brackets!")"""
+    ),
+
+    ErrorCode.E3054 : ErrorDefinition(
+      error_code=ErrorCode.E3054,
+      severity=Severity.ERROR,
+      message="Incompatible types inside array literal.",
+      note="""
+      In Zonetic, arrays must be strictly homogeneous, meaning all elements 
+      must share the exact same type. The concrete type of this array literal 
+      is inferred from its first element ({first_type}).""",
+      zonny="""
+      [ o_O] <("Whoa! You're mixing `{current_type}` into an array that 
+               already decided it wants to be `{first_type}[]`. 
+               Zonetic arrays are strictly uniform. No identity crises 
+               allowed inside the same memory block!")"""
     ),
     
     ErrorCode.E5001 : ErrorDefinition(

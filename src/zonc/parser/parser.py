@@ -87,7 +87,7 @@ class Parser:
         # Maps type name -> ZonType so the parser can resolve them during
         # type annotation parsing.
         self._custom_types: dict[str, ZonType] = {}
-        self._next_type_id = 9  # built-in types occupy ids 0-8
+        self._next_type_id = 11  # built-in types occupy ids 0-10
 
     # ------------------------------------------------------------------
     # Token navigation primitives
@@ -231,6 +231,32 @@ class Parser:
             [(last_token, f"after a cast like `{zon_type.name}`, you need `(value)`.")],
         )
         return ErrorNode(Span(0, 0, self._file_map))
+    
+    # ------------------------------------------------------------------
+    # Type parsing helper
+    # ------------------------------------------------------------------
+
+    def _parse_type(self, scope: Environment, block: bool, start: int, type_data_scalar_array: list[tuple[str, int]]) -> ZonType | ErrorNode:
+        """Parse a scalar or array type definition (e.g. 'bool' or 'bool[]').
+
+        Consumes bracket tokens if present to construct a dynamic array ZonType.
+        """
+        if self._tokens._peek(self._pos + 1)._type == TokenType.LBRACKET:
+            self._advance()
+            self._advance()
+            size_node = self.expression(scope, block)
+            if self._check(TokenType.RBRACKET):
+                return ZonType(type_data_scalar_array[1][1], type_data_scalar_array[1][0], size_node)
+            else:
+                span_current = self._error_span(self._current())
+                span_error = Span(start, span_current.end, self._file_map)
+                self._diag.emit(
+                    ErrorCode.E2035, None, [span_error], [(span_current, "expected `]`.")]
+                )
+                self._recover(block)
+                return ErrorNode(Span(0, 0, self._file_map))
+        else:
+            return ZonType(type_data_scalar_array[0][1], type_data_scalar_array[0][0])
 
     # ------------------------------------------------------------------
     # Top-level entry point
@@ -451,29 +477,12 @@ class Parser:
             zon_type = self._current()
 
             match zon_type._type:
-                case TokenType.KEYWORD_INT64:
-                    if self._tokens._peek(self._pos + 1)._type == TokenType.LBRACKET:
-                        self._advance()
-                        self._advance()
-                        size_node = self.expression(scope, block)
-                        if self._check(TokenType.RBRACKET):
-                            var_type = ZonType(8, "int64[]", size_node)
-                        else:
-                            span_current = self._error_span(self._current())
-                            span_error = Span(start, span_current.end, self._file_map)
-                            self._diag.emit(
-                                ErrorCode.E2035, None, [span_error], [(span_current, "expected `]`.")]
-                            )
-                            self._recover(block)
-                            return ErrorNode(Span(0, 0, self._file_map))
-                    else:
-                        var_type = ZonType(1, "int64")
-
-                case TokenType.KEYWORD_FLOAT:  var_type = ZonType(2, "float")
-                case TokenType.KEYWORD_BOOL:   var_type = ZonType(3, "bool")
+                case TokenType.KEYWORD_INT64: var_type = self._parse_type(scope, block, start, [("int64", 1), ("int64[]", 8)])
+                case TokenType.KEYWORD_FLOAT: var_type = ZonType(2, "float")
+                case TokenType.KEYWORD_BOOL: var_type = self._parse_type(scope, block, start, [("bool", 3), ("bool[]", 9)])
                 case TokenType.KEYWORD_STRING: var_type = ZonType(4, "str")
                 case TokenType.KEYWORD_INT32:  var_type = ZonType(6, "int32")
-                case TokenType.KEYWORD_DOUBLE: var_type = ZonType(7, "double")
+                case TokenType.KEYWORD_DOUBLE: var_type = self._parse_type(scope, block, start, [("double", 7), ("double[]", 10)])
                 case TokenType.KEYWORD_VOID:
                     self._diag.emit(ErrorCode.E2018, None, [zon_type._span], [(zon_type._span, "`void` cannot be used as a type here")])
                     self._recover(block)
@@ -977,7 +986,7 @@ class Parser:
         return ConstructExpr(name, self._custom_types[name], field_assign or None, key_field_assign or None, Span(start, end, self._file_map))
 
     # ------------------------------------------------------------------
-    # Variable, field, and index expressions
+    # Variable, field, index expressions and array literal
     # ------------------------------------------------------------------
 
     def parse_variable(self, scope: Environment, block: bool):
@@ -1073,6 +1082,54 @@ class Parser:
             )
             self._recover(block)
             return ErrorNode(Span(0, 0, self._file_map))
+        
+    
+    def parse_array_literal(self, start: int, scope: Environment, block: bool) -> ArrayLiteral:
+        data: list[NodeExpr] = []
+
+        while not self._check(TokenType.RBRACKET):
+            expr = self.expression(scope, block)
+            if isinstance(expr, ErrorNode):
+                return expr
+            
+            data.append(expr)
+
+            if self._check(TokenType.COMMA):
+                self._advance()
+                if self._check(TokenType.RBRACKET):
+                    break
+
+            elif self._check(TokenType.RBRACKET):
+                break
+
+            else:
+                token_err = self._current()
+                span_err = self._error_span(token_err)
+                self._diag.emit(
+                    ErrorCode.E2036, 
+                    {"token": token_err._value},
+                    [span_err],
+                    [(span_err, "expected `,` or `]` to separate elements in the array literal")]
+                )
+                self._recover(block, [TokenType.RBRACKET, TokenType.COMMA])
+                if self._check(TokenType.COMMA):
+                    self._advance()
+
+                else:
+                    return ErrorNode(Span(0, 0, self._file_map))
+                
+        if len(data) == 0:
+            span_err = Span(start, self._current()._span.end, self._file_map)
+            self._diag.emit(
+                ErrorCode.E2037, None, [span_err], [(span_err, "Empty array literals are not allowed.")]
+            )
+            
+            self._recover(block)
+            return ErrorNode(Span(0, 0, self._file_map))
+
+        span = Span(start, self._current()._span.end, self._file_map)
+        self._advance()
+        return ArrayLiteral(data=data, span=span)
 
     # ------------------------------------------------------------------
     # Expression grammar (precedence climbing)
@@ -1211,6 +1268,11 @@ class Parser:
             start = self._current()._span.start
             self._advance()
             return self.parse_block_expr(True, start, scope, block)
+        
+        elif self._check(TokenType.LBRACKET):
+            start = self._current()._span.start
+            self._advance()
+            return self.parse_array_literal(start, scope, block)
 
         elif self._check(TokenType.KEYWORD_IF):
             start = self._current()._span.start

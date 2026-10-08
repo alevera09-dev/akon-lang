@@ -3,121 +3,159 @@
 All notable changes to Zonetic are documented here.
 Versions are listed from newest to oldest.
 
-## v2.7.0 — *The Array Update*
+<details open>
+<summary><b>v2.8.0 — <i>The Array Update 2.0</i></b></summary>
 
-> This version introduces comprehensive array support to the Zonetic type system, including full compiler infrastructure for array declaration, indexing, and assignment, alongside runtime memory management extensions. The compiler backend undergoes significant internal refactoring to improve maintainability, adding extensive documentation and visual code navigation aids. The Virtual Machine expands its syscall interface with two new operations: a high-performance memory initialization routine and a dedicated array bounds-checking error handler.
+> Extends native arrays to `double` and `bool`, adds array literals integrated with type inference, and introduces a byte-granular storage layout for `bool` arrays (1 byte per element instead of 8).
 
-**Compiler Architecture & Code Quality Refinements**
+**Array Types**
 
-* **Core Refactoring (90% Coverage)** — Undertook a comprehensive internal cleanup of the compiler and Virtual Machine codebases, focusing on the most critical and historically disorganized components. This non-aggressive refactor prioritized code clarity, structural consistency, and maintainability while preserving **100% behavioral parity**—all existing functionality remains untouched, with zero regressions introduced.
-* **Comprehensive Documentation Overhaul** — Embedded extensive docstrings throughout the entire codebase, providing detailed explanations of module purposes, function contracts, and algorithm implementations. Added visual indexing comments at strategic boundaries within each script, creating a navigational roadmap that dramatically reduces onboarding time and accelerates future development cycles.
+* **`double[N]`** — Added 64-bit floating-point arrays.
+* **`bool[N]`** — Added boolean arrays, using the compact layout described below.
+
+**Array Literals**
+
+* **Literal syntax** — Arrays can be declared from a literal list for all currently supported element types (`int64`, `double`, `bool`):
+
+  ```
+  mut arr = [1, 2, 3]              -/ int64
+  mut arr = [0.0, 1.5, 2.6]        -/ double
+  mut arr = [true, false, false]   -/ bool
+  ```
+
+* **Type inference** — Literal arrays are integrated into the type inference system. The element type is deduced from the literal, so no explicit type annotation is required.
+
+**`bool` Array Memory Layout**
+
+* **1 byte per `bool`** — Previously each `bool` element occupied 8 bytes. Elements now occupy 1 byte each.
+* **Allocation model** — Memory is requested in blocks of 8 bytes. A local byte pointer fills each block sequentially, one `bool` per byte, until the block is full. Allocated size is `ceil(n / 8) * 8` bytes:
+
+  | Declaration | Allocated |
+  |---|---|
+  | `bool[5]`  | 8 bytes  |
+  | `bool[8]`  | 8 bytes (full block, 1 `bool` per byte) |
+  | `bool[9]`  | 16 bytes |
+  | `bool[16]` | 16 bytes |
+
+* **Memory savings** — A fully used block drops from 64 bytes to 8 bytes (**87.5% reduction**).
+
+</details>
+
+<details>
+<summary><b>v2.7.0 — <i>The Array Update</i></b></summary>
+
+> Adds native array support to the type system (declaration, indexing, assignment) with the corresponding compiler and runtime memory extensions. Refactors and documents the compiler backend, and extends the VM syscall interface with a memory-initialization routine and an array bounds-check error handler.
+
+**Compiler & VM Refactor**
+
+* **Core refactor (~90% coverage)** — Cleaned up the compiler and VM codebases, targeting the most critical and disorganized components. Focused on readability, structural consistency and maintainability, with **100% behavioral parity** and no regressions.
+* **Documentation** — Added docstrings across the codebase covering module purpose, function contracts and algorithm implementation.
+* **Code indexing** — Added section markers at key boundaries in each core source file (Lexer, Parser, Semantic Analysis, Emitter, VM Core, Memory Management) to locate functional blocks without scanning the full file.
 
 **Native Array Type System**
 
-* **Array Declaration & Typing** — Implemented full array type support with strict size enforcement. Array declarations now require an **explicit size specifier** that must be either:
+* **Declaration & typing** — Arrays require an explicit size, which must be either:
   * A compile-time integer literal (e.g., `int64[10]`)
   * A constant integer variable (e.g., `inmut SIZE = 5; int64[SIZE]`)
-  
-  The compiler performs rigorous static analysis to validate all size expressions at compile time, rejecting any runtime-determined dimensions.
-* **Array Index Assignment** — Added native syntax for mutating array elements via index assignment (e.g., `arr[3] = 42`). The compiler emits dedicated bytecode sequences that translate index expressions into precise memory offsets, enabling efficient direct element manipulation.
-* **Array Element Access** — Implemented full read-side array indexing (e.g., `value = arr[i]`). The compiler generates optimized address calculations that leverage constant folding for literal indices, reducing runtime overhead for common access patterns.
 
-**Virtual Machine & Runtime Enhancements**
+  Sizes are validated by static analysis at compile time; runtime-determined dimensions are rejected.
+* **Index assignment** — Added element assignment by index (e.g., `arr[3] = 42`). The compiler emits dedicated bytecode sequences that translate the index expression into a memory offset.
+* **Element access** — Added indexed reads (e.g., `value = arr[i]`). Address calculation applies constant folding when the index is a literal.
 
-* **Memory Initialization (`fill_zero_array`)** — Introduced a high-performance syscall that leverages the underlying `memset` implementation to zero-initialize entire array memory regions in a single operation. This provides O(1) initialization semantics for newly allocated arrays, eliminating the overhead of per-element zeroing loops. The syscall accepts a base address and byte-length parameter, efficiently clearing the designated memory segment.
-* **Runtime Bounds Checking (`E6001`)** — Added the first dedicated runtime error code in the Virtual Machine's error domain. Error code **E6001** (Domain: `6` = Virtual Machine of Zonetic) triggers when:
-  * An array index exceeds the declared upper bound (`index >= size`)
-  * An array index is negative (`index < 0`)
-  
-  This validation executes at runtime for every array access, guaranteeing memory safety without imposing compile-time restrictions on dynamic indexing patterns.
-* **Error Domain Expansion** — Formalized a new error category within the VM fault system. Error code `6xxx` now represents the Virtual Machine runtime fault domain, with `E6001` serving as the foundational entry for array boundary violations. Future runtime errors will extend this namespace systematically.
+**VM & Runtime**
 
-**Current Limitations & Future Roadmap**
+* **`fill_zero_array` syscall** — Zero-initializes an array's memory region with a single `memset` call, replacing per-element zeroing loops. Takes a base address and a byte length.
+* **Bounds checking (`E6001`)** — First dedicated runtime error code of the VM (domain `6` = Zonetic VM). Raised on every array access when:
+  * `index >= size`
+  * `index < 0`
 
-* **Type Constraint** — In this baseline implementation, array support is restricted exclusively to `int64` data types. The architecture has been designed with full type polymorphism in mind; subsequent releases will extend array support to:
-  * `bool` — Boolean arrays for efficient predicate storage
+  The check runs at runtime, so dynamic indices remain allowed.
+* **Error domain `6xxx`** — New error category for VM runtime faults. `E6001` (array bounds violation) is its first entry; future runtime errors will extend this namespace.
+
+**Limitations & Roadmap**
+
+* **Element type** — Arrays are restricted to `int64` in this release. The design accounts for additional element types, planned for later releases:
+  * `bool` — boolean arrays
   * `double` — 64-bit floating-point arrays
-  * `int32` — 32-bit signed integer arrays (reduced memory footprint)
+  * `int32` — 32-bit signed integer arrays
   * `float` — 32-bit single-precision floating-point arrays
-* **Character Type Preview** — The `char` type (implemented as `uint8` with Extended ASCII rendering support) is planned for the next major update, enabling efficient text-processing arrays and string manipulation primitives.
+* **`char` type** — Planned for the next major update: `uint8` with Extended ASCII rendering, intended for text-processing arrays and string primitives.
 
-**Refinements & Infrastructure Fixes**
+</details>
 
-* **Codebase Indexing** — Implemented consistent section markers across all core source files, enabling developers to quickly locate functional blocks (e.g., Lexer, Parser, Semantic Analysis, Emitter, VM Core, Memory Management) without navigating through thousands of lines of implementation details.
-* **Runtime Performance** — The `fill_zero_array` syscall eliminates the initialization overhead previously incurred by per-element loops, improving array allocation performance by an order of magnitude for large arrays.
+<details>
+<summary><b>v2.6.0 — <i>The ByteCode Refactor Update</i></b></summary>
 
----
+> Splits the backend bytecode generator from a monolithic emitter into modular, file-based components. Changes the Arena Heap lifecycle from scope-based to function-based, with lazy initialization. Extends the custom ISA with three non-standard single-cycle R-Type instructions: `nand`, `nor`, `xnor`.
 
-## v2.6.0 — *The ByteCode Refactor Update*
+**Backend & Emitter Modularization**
 
-> This version introduces a major architectural overhaul of the compiler's backend bytecode generation subsystem, transitioning from a monolithic emitter into a highly modular, scalable file-based infrastructure. Additionally, memory management undergoes high-performance optimizations by transitioning the Scope-Based Arena Heap into a Function-Based lifecycle with lazy initialization. Finally, the custom ISA has been expanded with three non-standard, single-cycle R-Type hardware instructions (`nand`, `nor`, `xnor`) to achieve maximum execution density in bitwise operations.
+* **`TheEmitter` split** — Refactored the bytecode generator (~2,000 lines of C++) from a single monolithic file into domain-specific translation files, separating concerns and simplifying future ISA extensions.
+* **Pipeline separation** — Expression emission, statement emission and register mapping are now isolated from each other, reducing technical debt and improving compilation throughput in the pre-linking phases.
 
-**Backend Architecture & Emitter Modularization**
+**Function-Based Arena Heap**
 
-* **De-monolithization of `TheEmitter`** — Refactored the core bytecode generation system, expanding the emitter codebase to nearly 2,000 lines of highly optimized C++. The monolithic structure was entirely dismantled and distributed across dedicated, domain-specific translation files, ensuring clean separation of concerns and enabling trivial expansion for future hardware extensions.
-* **Streamlined Pipeline Scalability** — The structural splitting of the backend isolates expression parsing, statement emission, and register mapping, reducing compiler technical debt and improving compilation throughput in the pre-linking phases.
+* **Lazy allocation** — The compiler statically analyzes scope blocks and emits `heap_push` / `heap_pop` **only** when dynamic allocation is requested (e.g., dynamic strings), removing the overhead in blocks that never allocate.
+* **Function-level lifecycle** — Replaced the per-block model (each `if` / `while` block created its own arena) with one Arena Heap per function frame, reducing runtime context switches and memory re-mapping.
 
-**Optimized Function-Based Arena Heap**
+**Custom ISA: Bitwise R-Type Extensions**
 
-* **Lazy Allocation Subsystem** — Upgraded the dynamic memory boundary triggers within the Virtual Machine. The compiler now statically analyzes scope blocks and emits `heap_push` and `heap_pop` environment calls **only** if dynamic memory allocation (such as dynamic strings) is actively requested, eliminating structural overhead in pure compute blocks.
-* **Function-Based Arena Lifecycles** — Re-engineered the topology of the Arena Heap. The architecture departs from the extreme block-scope model (where every localized `if` or `while` block spawned an isolated arena) and unifies the allocation boundary at the function level. Each execution frame now controls its own persistent Arena Heap, drastically lowering the frequency of runtime context switching and memory re-mapping.
+* **Native universal gates** — Added three non-standard RISC-V instructions that replace two-instruction software emulation. `bnand` (`~&`), `bnor` (`~|`) and `bxnor` (`~^`) now execute in **exactly 1 instruction**:
+  * `nand` (*R-Type, Opcode: 0x33, F3: 0x07, F7: 0x20*) — Bitwise AND, inverted.
+  * `nor` (*R-Type, Opcode: 0x33, F3: 0x06, F7: 0x20*) — Bitwise OR, inverted.
+  * `xnor` (*R-Type, Opcode: 0x33, F3: 0x04, F7: 0x20*) — Bitwise XOR, inverted.
+* **Encoding (`f7` alt bit)** — Each gate reuses the Opcode and Function-3 (`f3`) of its base instruction (`and`, `or`, `xor`). The inversion is flagged in Function-7 (`f7`), changed from `0x00` to `0x20` (`alt` bit set), and the VM decoder dispatches on it through a computed branch.
 
-**Custom ISA Bitwise R-Type Extensions**
+</details>
 
-* **Single-Cycle Native Universal Gates** — Expanded the custom non-standard RISC-V ISA with three native hardware-level primitives to offload universal gate logic from double-instruction software emulation patterns. The universal logic operations `bnand` (`~&`), `bnor` (`~|`), and `bxnor` (`~^`) now execute in **exactly 1 hardware instruction cycle**:
-  * `nand` (*R-Type, Opcode: 0x33, F3: 0x07, F7: 0x20*) — Native bitwise AND inversion.
-  * `nor` (*R-Type, Opcode: 0x33, F3: 0x06, F7: 0x20*) — Native bitwise OR inversion.
-  * `xnor` (*R-Type, Opcode: 0x33, F3: 0x04, F7: 0x20*) — Native bitwise XOR inversion.
-* **Hardware-Level Bit Recycling (`f7` Alt-Masking)** — Implemented the new gates by mirroring the exact base Opcode and Function-3 (`f3`) configurations of standard RISC-V `and`, `or`, and `xor` primitives. To differentiate the inversion layer directly in hardware decoding, the compiler flags the alternate-operation mask inside the Function-7 (`f7`) field, shifting it from `0x00` to `0x20` (`alt` bit active), allowing the VM decoder to execute them via instant computed branch paths.
+<details>
+<summary><b>v2.5.0 — <i>The Heap Update</i></b></summary>
 
----
+> Adds the first dynamic memory subsystem (Scope-Based Arena Heap), Extended ASCII immutable and dynamic strings, expression-level `if`, explicit casting, separate keywords for bitwise and logical operators, a unified 16 MB memory map, and custom ISA string instructions.
 
-## v2.5.0 — *The Heap Update*
+**Dynamic Memory: Scope-Based Arena Heap**
 
-> This version introduces the initial dynamic memory management subsystem through a deterministic Scope-Based Arena Heap, full support for extended ASCII immutable and dynamic strings, and advanced expression parsing. Zonetic now features native expression-level `if` evaluations, strict hardware-level explicit casting, unique bitwise-logical naming semantics, a unified 16MB monolithic runtime memory map, and high-performance custom ISA string extensions.
+* **Arena architecture** — Stacked arenas bound to block scopes. Allocation is a linear pointer bump, and scoped `push` / `pop` release memory, eliminating fragmentation and manual `free()`.
+* **Unified 16 MB RAM** — VM memory is now a single 16 MB array holding instructions, global data, stack and heap, improving cache locality and simplifying emulated addressing.
+* **Heap ECALLs** — `heap_push` and `heap_pop` implemented as environment calls handled directly in the VM core.
 
-**Dynamic Memory & The Scope-Based Arena Heap**
+**Extended ASCII Strings**
 
-* **Deterministic Arena Architecture** — Implemented a streamlined, high-performance Heap based on stacked Arenas mapped directly to local block scopes. Allocation occurs linearly via instantaneous pointer bumps, using scoped `push` and `pop` lifecycles to completely eliminate fragmentation and the necessity of slow, manual `free()` subroutines.
-* **Unified 16MB Runtime RAM** — Refactored the entire C++ Virtual Machine memory topology, consolidating instructions, global data, stack, and the new heap segments into a single, cohesive 16MB monolithic RAM array to maximize cache locality and simplify hardware emulated addressing.
-* **Optimized Dynamic Memory ECALLs** — Integrated dedicated low-level runtime environment calls to handle high-frequency `heap_push` and `heap_pop` boundary updates directly via the VM execution core.
+* **Immutable string deduplication (`.rodata`)** — Literal and immutable strings are stored in the `.rodata` segment. The emitter pools identical literals through an internal dictionary and reuses their addresses, avoiding binary bloat.
+* **Encoding & C interop** — Extended ASCII is the string encoding. Strings are null-terminated (`\0`) for C compatibility, and the Lexer rejects raw `\0` literals.
+* **Dynamic heap strings** — Dynamic strings are allocated on the Arena Heap. Current constraints: heap strings cannot be returned out of scope, `len` is encapsulated, and reallocation is restricted.
+* **Custom ISA string extensions** — Non-standard RISC-V instructions that replace software text loops:
+  * `str.concat` (*R-Type, Opcode: 0x0B, F3: 0x00, F7: 0x00*) — Reference-based concatenation.
+  * `str.eq` (*R-Type, Opcode: 0x0B, F3: 0x01, F7: 0x00*) — Byte-wise string comparison.
 
-**Native Extended ASCII String Subsystem**
+**Bitwise & Logical Operators**
 
-* **Immutable String Deduplication (`.rodata`)** — Literal and immutable strings are formally allocated within the newly formalized `.rodata` segment. The compiler emitter utilizes an internal string-pooling dictionary to cross-reference identical literals, reusing memory addresses to prevent static binary bloat.
-* **Extended ASCII Standard & C-Compatibility** — Established Extended ASCII as the immutable, high-efficiency encoding standard for Zonetic text processing. Strings are strictly null-terminated (`\0`) for seamless C-interoperability, while the Lexer actively bans raw `\0` literal injections to guarantee memory safety.
-* **Dynamic Heap Strings & Constraints** — Dynamic string manipulations are routed directly onto the Arena Heap. In this baseline phase, strict safety invariants are maintained: heap-allocated strings cannot be returned out of scope, length attributes (`len`) remain encapsulated, and dynamic reallocation is strictly controlled.
-* **Custom ISA String Extensions** — Extended the base instruction set with non-standard RISC-V hardware instructions to offload text operations from heavy software loops:
-  * `str.concat` (*R-Type, Opcode: 0x0B, F3: 0x00, F7: 0x00*) — Hardware-level reference combining.
-  * `str.eq` (*R-Type, Opcode: 0x0B, F3: 0x01, F7: 0x00*) — Hardware-accelerated string byte comparison.
+* **Naming separation** — Boolean operators use `and`, `or`, `not`. Bitwise operators use dedicated keyword/symbol pairs: `band` (`&`), `bor` (`|`), `bxor` (`^`), `bnot` (`~`). This prevents accidentally mixing control-flow logic with bit manipulation.
+* **Shifts** — Emitter support for logical left shift (`<<`) and right shift (`>>`).
+* **Universal gate sugar** — `bnand` (`~&`), `bnor` (`~|`) and `bxnor` (`~^`) are lowered to inverted bitwise operations (e.g., `~(a & b)`) without adding AST complexity.
+* **Compound assignment** — Bitwise (`&=`, `|=`, `^=`) and short-circuit boolean (`&&=`, `||=`) compound operators.
 
-**Bitwise & Logical Hardware Primitives**
+**Conditional Expressions & Explicit Casting**
 
-* **Strict Bitwise-Logical Semantic Separation** — Introduced an explicit naming convention to separate control-flow logic from raw bit manipulation, preventing silent structural bugs. Boolean operations use `and`, `or`, and `not`, while bitwise operations are explicitly bound to keyword-token twins: `band` (`&`), `bor` (`|`), `bxor` (`^`), and `bnot` (`~`).
-* **Bitwise Shift Primitives** — Full native emitter integration for logical left shift (`<<`) and right shift (`>>`) operators.
-* **Universal Gate Syntactic Sugar** — Integrated native bitwise shorthand representation for universal logic gates. The compiler transparently maps `bnand` (`~&`), `bnor` (`~|`), and `bxnor` (`~^`) into inverted bitwise operations (e.g., `~(a & b)`) without adding AST complexity.
-* **Compound Assignment Operators** — Added syntactic shorthand for register-modifying expressions. Supports bitwise compound assignments (`&=`, `|=`, `^=`) and boolean control-flow short-circuit compounds (`&&=`, `||=`).
+* **`if` expression** — `if-else` blocks can now return a value. The `give` keyword yields data from the block into the destination register.
+* **Explicit casting (no implicit coercion)** — Cross-type operations require an explicit cast, preventing silent truncation:
+  * `int64()` — Sign-extended 64-bit conversion. Booleans map to `1` / `0` via `ADDI` (move).
+  * `bool()` — Implemented with `SLTU` against `x0`. Non-zero values, including negatives, convert to `true` (e.g., `bool(-5)`) in a single instruction.
 
-**Conditional Expressions & Explicit Type Casting**
+**Compiler Diagnostics & CLI**
 
-* **Conditional Block Expressions (`if expr`)** — Upgraded `if-else` blocks into evaluation-level expressions capable of returning values. Leverages the `give` keyword to yield data out of a localized block directly into a destination register.
-* **Zero Implicit Coercion & Explicit Casting** — Enforced rigid type isolation to prevent silent truncation. All cross-type operations must be explicitly cast by the programmer:
-  * `int64()` — Sign-extended 64-bit integer conversion. Booleans evaluate to `1` or `0` via an optimized `ADDI` (Move) pass.
-  * `bool()` — Boolean evaluation mapping. Implemented a zero-overhead runtime pass via `SLTU` against `x0`, correctly converting signed negative numbers (e.g., `bool(-5)`) to `true` in exactly 1 hardware instruction cycle.
+* **`--ast-o`** — Dumps the AST after Semantic Analysis, Constant Folding and Dead Code Elimination (DCE). `--ast` dumps the raw post-parser tree.
+* **Variadic `print` / `println`** — Both accept multiple arguments. The compiler emits one print operation per argument, in sequence.
+* **ECALL numbering** — Custom ECALLs use negative values and numbers above `1900`, avoiding overlap with standard RISC-V environment calls and staying within the 12-bit `ADDI` immediate. Includes `SPRINT` (strings) and `EPRINT` (newline `\n`).
 
-**Compiler Diagnostics & CLI Architecture**
+**Fixes**
 
-* **Post-Optimization AST Inspection (`--ast-o`)** — Expanded the Command Line Interface with the `--ast-o` flag. While `--ast` dumps the raw post-parser tree, `--ast-o` outputs the highly optimized AST after undergoing Semantic Analysis, Constant Folding, and Dead Code Elimination (DCE).
-* **Multi-Argument System Printing** — Upgraded `print` and the newly introduced `println` into variadic multi-argument operations. The compiler breaks down multi-argument sequences into a continuous chain of individual, high-performance print evaluations.
-* **High-Range ECALL Vectoring** — Redesigned the virtual machine's ECALL mapping layout. To prevent overlapping with standard RISC-V environment vectors, custom runtime calls are directed to negative registers and ranges above `1900`, preserving the 12-bit `ADDI` immediate boundary. Includes `SPRINT` for string structures and `EPRINT` for executing standard newline insertions (`\n`).
+* **`zon.ps1`** — Replaced an incompatible networking cmdlet, fixing the `zon update` workflow on Windows.
 
-**Refinements & Infrastructure Fixes**
+</details>
 
-* **Windows Provisioning Script (`zon.ps1`)** — Fixed an infrastructure bug inside the PowerShell update automation utility. Replaced an incompatible networking cmdlet with a robust alternative, stabilizing the `zon update` workflow on Windows host environments.
-
----
-
-## v2.4.0 — *The Function Update 2.0*
+<details>
+<summary><b>v2.4.0 — <i>The Function Update 2.0</i></b></summary>
 
 > This version introduces formal procedural execution, stack frame isolation, cross-platform hardware-level memory protection, and binary format formalization. Zonetic now officially supports robust recursion, structured data segments, and optimized runtime printing.
 
@@ -166,9 +204,10 @@ Versions are listed from newest to oldest.
 * **Levenshtein Distance Fix** — Patched a semantic analysis subroutine within the spelling suggestion algorithm to properly display compiler diagnostic hints.
 * **Optimized Input/Output ECALLs** — Streamlined `IPRINT`, `FPRINT`, and `BPRINT` services inside the VM by bypassing dynamic formatting allocation in favor of raw buffer insertion and fixed precision layout.
 
----
+</details>
 
-## v2.3.0 — *The 64-bit Precision Update*
+<details>
+<summary><b>v2.3.0 — <i>The 64-bit Precision Update</i></b></summary>
 
 > This version marks the architectural shift to full 64-bit dominance. By expanding the word size, implementing a unified Constant Pool, and integrating the RISC-V "D" extension, Zonetic now handles massive integers and high-precision physics data with "industrial-grade" stability.
 
@@ -203,9 +242,10 @@ Versions are listed from newest to oldest.
 * **8-Byte Alignment** — The VM and Emitter now coordinate to ensure 64-bit constants are properly aligned in memory, preventing desynchronization during data loads.
 * **Extended Register Width** — Internal `regs` and `fregs` arrays have been upgraded to `int64_t` and `double` respectively to reflect the new 64-bit hardware reality.
 
----
+</details>
 
-## v2.1.0 — *The Ascension Logic Update*
+<details>
+<summary><b>v2.1.0 — <i>The Ascension Logic Update</i></b></summary>
 
 > This version marks the transition from linear execution to complex decision-making. By implementing conditional branching, short-circuit logic, and a refined scope architecture, Zonetic attains a new level of computational "cultivation."
 
@@ -236,9 +276,11 @@ Versions are listed from newest to oldest.
 
 * **Dual-Pass Label Resolution** — The Bytecodegen now performs a more robust label resolution to calculate precise relative offsets for B-Type and J-Type instructions.
 * **Register-Symbol Decoupling** — Complete separation between variable storage and intermediate calculation logic for a more "real-world" compiler architecture.
----
 
-## v2.0.0 — *The First Step To VM*
+</details>
+
+<details>
+<summary><b>v2.0.0 — <i>The First Step To VM</i></b></summary>
 
 > Transition from Tree-walking to a high-performance C++ Virtual Machine based on Registers and RISC-V architecture. This version introduces the modular ecosystem (Compiler + VM).
 
@@ -274,9 +316,10 @@ Versions are listed from newest to oldest.
     - `.zonvm/`: C++ source and VM headers.
 * **Unified Versioning** — Synchronized versioning between the Compiler and VM to ensure bytecode compatibility.
 
----
+</details>
 
-## v0.1.6 — *The Fashionable Update*
+<details>
+<summary><b>v0.1.6 — <i>The Fashionable Update</i></b></summary>
 
 > High-performance UX overhaul, intelligent REPL mechanics, and advanced CLI diagnostics for Linux and Android.
 
@@ -301,9 +344,11 @@ Versions are listed from newest to oldest.
 
 > **Note:** This was the last version using the Tree-walker as the primary execution engine.
 
----
+</details>
 
-## v0.1.5 — *The Install Windows & Auto-Update*
+<details>
+<summary><b>v0.1.5 — <i>The Install Windows & Auto-Update</i></b></summary>
+
 > Full Windows ecosystem support with automated deployment and cross-platform update parity
 
 **CLI & Distribution**
@@ -319,9 +364,11 @@ Versions are listed from newest to oldest.
 - **PowerShell Execution Policies** — The installer now handles common execution policy restrictions to ensure a smooth one-command installation experience.
 - **Cross-Platform IO** — Optimized internal file handling to prevent line-ending conflicts (CRLF vs LF) when updating scripts across different operating systems.
 
----
+</details>
 
-## v0.1.4 — *The Install & Auto-Update*
+<details>
+<summary><b>v0.1.4 — <i>The Install & Auto-Update</i></b></summary>
+
 > Automated deployment system and self-syncing compiler for Linux and Android
 
 **CLI & Distribution**
@@ -338,9 +385,11 @@ Versions are listed from newest to oldest.
 - **Path Resolution** — Fixed symlink recursion issues in the launcher to correctly locate `main.py` regardless of the execution directory.
 - **Environment Detection** — The installer now automatically detects Termux vs Standard Linux to adjust paths and sudo requirements.
 
----
+</details>
 
-## v0.1.3 — *The CLI Update 2.0*
+<details>
+<summary><b>v0.1.3 — <i>The CLI Update 2.0</i></b></summary>
+
 > Complete environment overhaul with cross-platform distribution and language refinements
 
 **CLI & Distribution**
@@ -377,9 +426,11 @@ Versions are listed from newest to oldest.
 - **F-String Compatibility** — Refactored internal rendering to support Python 3.11 by removing nested quotes and backslashes in template expressions.
 - **IO Normalization** — Fixed newline stripping issues in Windows environments during file generation.
 
----
+</details>
 
-## v0.1.2 — *The Struct Update*
+<details>
+<summary><b>v0.1.2 — <i>The Struct Update</i></b></summary>
+
 > Zonetic gets structs — data blueprints, objects, and field access
 
 **Language**
@@ -435,9 +486,11 @@ Versions are listed from newest to oldest.
 - `E3045` — assigning a field that does not exist (this in a struct declaration)
 - `E3046` — invalid statement inside struct block
 
----
+</details>
 
-## v0.1.1 — *The Function Update*
+<details>
+<summary><b>v0.1.1 — <i>The Function Update</i></b></summary>
+
 > Zonetic gets functions — the most significant feature addition since v0.1.0
 
 **Language**
@@ -512,9 +565,11 @@ Versions are listed from newest to oldest.
 - `readFloat` — takes a string as an argument and returns a float
 - `readString` — takes a string as an argument and returns a string
 
----
+</details>
 
-## v0.1.0 — *The First Release*
+<details>
+<summary><b>v0.1.0 — <i>The First Release</i></b></summary>
+
 > Tree-walker interpreter complete — first fully functional version of Zonetic
 
 **Interpreter**
@@ -543,9 +598,11 @@ Versions are listed from newest to oldest.
 - Condition field type warnings — `W3002`, `W3003`
 - Infinite loop detection without `break` — `W3004`
 
----
+</details>
 
-## v0.0.9
+<details>
+<summary><b>v0.0.9</b></summary>
+
 > The Great Refactor Update — language renamed from **Akon** to **Zonetic**
 
 This is the biggest and most important update to date. Nearly everything was rewritten from scratch.
@@ -600,25 +657,31 @@ This is the biggest and most important update to date. Nearly everything was rew
 
 > Interpreter rewrite pending — will complete this version.
 
----
+</details>
 
-## v0.0.8
+<details>
+<summary><b>v0.0.8</b></summary>
+
 > The Semantic Prototype
 
 - Semantic analysis added — type checker for all existing expressions and statements
 
----
+</details>
 
-## v0.0.7
+<details>
+<summary><b>v0.0.7</b></summary>
+
 > The Normalizer Update
 
 - `TheNormalizer` added — hybrid statement terminator, supports both `;` and newline
 - `NEWLINE` token added to the lexer
 - Parser fix — precedence of `and`, `or`, and `not` corrected
 
----
+</details>
 
-## v0.0.6
+<details>
+<summary><b>v0.0.6</b></summary>
+
 > The Loop Update
 
 - `while` loop added
@@ -627,41 +690,51 @@ This is the biggest and most important update to date. Nearly everything was rew
 - `True` and `False` keywords changed to `true` and `false`
 - Lexer refactor
 
----
+</details>
 
-## v0.0.5
+<details>
+<summary><b>v0.0.5</b></summary>
+
 > The CLI Update
 
 - `akon-cli` added (now `zon-cli`) with REPL support
 - Parentheses no longer required for conditions
 
----
+</details>
 
-## v0.0.4
+<details>
+<summary><b>v0.0.4</b></summary>
+
 > The Assignment Update
 
 - Compound and standard assignment operators added: `=`, `+=`, `-=`, `*=`, `**=`, `/=`, `%=`
 - General structure improvements
 
----
+</details>
 
-## v0.0.3
+<details>
+<summary><b>v0.0.3</b></summary>
+
 > The Control Flow Update
 
 - `if`, `elif`, `else` added
 
----
+</details>
 
-## v0.0.2
+<details>
+<summary><b>v0.0.2</b></summary>
+
 > The Operators Update
 
 - Arithmetic operators: `+`, `-`, `*`, `**`, `/`, `%`
 - Comparison operators: `<`, `>`, `<=`, `>=`, `==`, `!=`
 - Boolean operators: `and`, `or`, `not`
 
----
+</details>
 
-## v0.0.1
+<details>
+<summary><b>v0.0.1</b></summary>
+
 > The Beginning — language was called **Akon** at this point
 
 - Lexer, tokens, and `TokenType`
@@ -670,3 +743,5 @@ This is the biggest and most important update to date. Nearly everything was rew
 - Basic environment
 - Basic interpreter
 - `AkonErrors` — first error system (now replaced)
+
+</details>

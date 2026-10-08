@@ -15,6 +15,7 @@ SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
 ZONC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 MAIN_PY="$ZONC_DIR/src/zonc/main.py"
 LAUNCHER_FILE="$SOURCE"
+ZON_GAME_DIR="$ZONC_DIR/src/zonc/cli/zon_games"
 
 # ------------------------------------------------------------------
 # VM paths
@@ -43,6 +44,23 @@ build_vm_if_needed() {
         fi
     fi
 }
+
+# ------------------------------------------------------------------
+# game — games of zon cli for the dev of zonetic
+# ------------------------------------------------------------------
+if [ "$1" == "game" ]; then
+    GAME_FLAG="$2"
+    if [ "$GAME_FLAG" == "snake" ]; then
+        python3 "$ZON_GAME_DIR/snake/main.py"
+        exit 0
+    
+    else
+        echo "[zon error]: Unknown game."
+        echo "-- use 'zon help game' to see the games you can access.."
+        exit 1
+
+    fi
+fi
 
 # ------------------------------------------------------------------
 # update — sync compiler and VM from GitHub

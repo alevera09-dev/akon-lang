@@ -1,5 +1,5 @@
 from .node import Node
-from .expr.literal_expr import IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, LiteralNode
+from .expr.literal_expr import IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, LiteralNode, ArrayLiteral
 from .expr.binary_expr import BinaryExpr
 from .expr.block_expr import BlockExpr
 from .expr.if_form import IfForm, IfBranch
@@ -64,5 +64,6 @@ __all__ = [
     "ConstructExpr",
     "InitializationStmt",
     "CastExpr",
-    "IndexExpr"
+    "IndexExpr",
+    "ArrayLiteral"
 ]

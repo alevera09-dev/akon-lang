@@ -45,12 +45,15 @@ class F3_FL(IntEnum):
     FLD = 0x3
     
 class F3_L(IntEnum):
+    LB = 0x0
     LD = 0x3
+    LBU = 0x4
 
 class F3_FS(IntEnum):
     FSD = 0x3
     
 class F3_S(IntEnum):
+    SB = 0x0
     SD = 0x3
     
 class F3_STR(IntEnum):

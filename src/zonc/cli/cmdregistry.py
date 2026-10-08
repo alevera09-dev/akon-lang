@@ -141,7 +141,7 @@ COMMANDS = {
     "rebuild" : CmdInfo(
         area="rebuild",
         summary="Recompile the virtual machine",
-        usage="zon rebuild",
+        usage="zon rebuild <flag>",
         category="manag",
         flags=[
             Flag(
@@ -167,6 +167,19 @@ COMMANDS = {
             CmdArg(
                 name="[area]",
                 description="Zon Cli Command"
+            )
+        ]
+    ),
+
+    "game" : CmdInfo(
+        area="game",
+        summary="Mini-games from the terminal.",
+        category="varies",
+        usage="zon games [game]",
+        args=[
+            CmdArg(
+                name="snake",
+                description="Run the Snake game in the terminal."
             )
         ]
     )

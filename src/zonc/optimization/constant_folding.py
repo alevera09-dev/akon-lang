@@ -59,7 +59,7 @@ class ConstantFolding:
                         continue
                     
                     else:
-                        stmt.type.size = size_folded
+                        stmt.type.size = size_folded.value
 
                 scope.define(stmt.name, Symbol(stmt.mut, stmt.type, True, stmt.span))
 
@@ -302,6 +302,14 @@ class ConstantFolding:
 
             case StringLiteral():
                 return node.value
+            
+            case ArrayLiteral():
+                data = []
+                for node_expr in node.data:
+                    data.append(self._to_node(self._eval(node_expr, scope)))
+
+                node.data = data
+                return node
 
             case VariableExpr():
                 symbol = scope.get(node.name)

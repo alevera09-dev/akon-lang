@@ -4,6 +4,7 @@
 $ScriptsDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $ZoncDir    = (Resolve-Path "$ScriptsDir\..").Path
 $MainPy     = "$ZoncDir\src\zonc\main.py"
+$ZonGameDir = "$ZoncDir\src\zonc\cli\zon_games"
 
 # ------------------------------------------------------------------
 # VM paths
@@ -24,12 +25,27 @@ function Build-VmIfNeeded {
             Write-Host "-- Run 'zon update' to sync the VM repository."
             exit 1
         }
-        g++ -g -std=c++20 -I"$IncludeVmDir" "$SrcVmDir\*.cpp" -o "$BinaryVm"
+        g++ -std=c++20 -I"$IncludeVmDir" "$SrcVmDir\*.cpp" -o "$BinaryVm"
         if ($LASTEXITCODE -ne 0) {
             Write-Host "[zon error]: Failed to build the VM."
             Write-Host "-- Check that g++ is installed and the source at $SrcVmDir is intact."
             exit 1
         }
+    }
+}
+
+# ------------------------------------------------------------------
+# game — games of zon cli for the dev of zonetic
+# ------------------------------------------------------------------
+if ($args[0] -eq "game") {
+    $GameFlag = $args[1]
+    if ($GameFlag -eq "snake") {
+        python "$ZonGameDir\snake\main.py"
+        exit 0
+    } else {
+        Write-Host "[zon error]: Unknown game."
+        Write-Host "-- use 'zon help game' to see the games you can access.."
+        exit 1
     }
 }
 
@@ -61,10 +77,7 @@ if ($args[0] -eq "update") {
 
         if ($CompilerUpdated -eq $true -or $VmRemote -ne $VmLocal) {
             git -C "$VmDir" reset --hard origin/main -q
-            if (Test-Path $BinaryVm) {
-                Remove-Item $BinaryVm -Force
-                Write-Host "[ ⌐■_■] <(`"Old binary removed.`")"
-            }
+            Remove-Item $BinaryVm -Force -ErrorAction SilentlyContinue
             Write-Host "[ ⌐■_■] <(`"VM synchronized and marked for rebuild.`")"
         } else {
             Write-Host "[ ⌐■_■] <(`"VM is already up to date.`")"
@@ -116,7 +129,6 @@ if ($args[0] -eq "vw" -and $args[1] -eq "--zonasm") {
         exit 1
     }
 
-    Build-VmIfNeeded
     $Extension = [System.IO.Path]::GetExtension($File)
 
     switch ($Extension) {
@@ -149,16 +161,23 @@ if ($args[0] -eq "vw" -and $args[1] -eq "--zonasm") {
 # ------------------------------------------------------------------
 if ($args[0] -eq "repl") {
     Build-VmIfNeeded
-    $TempZbc = (New-TemporaryFile).FullName + ".zbc"
+    $TempZbc = Join-Path ([System.IO.Path]::GetTempPath()) ("zon_" + [guid]::NewGuid().ToString("N") + ".zbc")
+    $EndKey  = if ($args[1]) { $args[1] } else { "EOF" }
+    $VmExit  = 0
 
-    $EndKey = if ($args[1]) { $args[1] } else { "EOF" }
-    python "$MainPy" repl "$TempZbc" $EndKey
+    try {
+        python "$MainPy" repl "$TempZbc" $EndKey
 
-    $VmExit = 0
-    if ($LASTEXITCODE -eq 0 -and (Test-Path $TempZbc)) {
-        & "$BinaryVm" "$TempZbc"
-        $VmExit = $LASTEXITCODE
-        Remove-Item $TempZbc -ErrorAction SilentlyContinue
+        if ($LASTEXITCODE -ne 0) {
+            $VmExit = 1
+        }
+        elseif ((Test-Path $TempZbc) -and ((Get-Item $TempZbc).Length -gt 0)) {
+            & "$BinaryVm" "$TempZbc"
+            $VmExit = $LASTEXITCODE
+        }
+    }
+    finally {
+        Remove-Item $TempZbc -Force -ErrorAction SilentlyContinue
     }
     exit $VmExit
 }

@@ -123,7 +123,11 @@ class Emitter:
         offset = var.offset_stack[0] if isinstance(var.offset_stack, list) else var.offset_stack
 
         if var.regt == RegT.X:
-            emit_i_type(self, OpCode.L, F3_L.LD, scratch, 8, offset)
+            if getattr(var, "size", 8) == 1:
+                emit_i_type(self, OpCode.L, F3_L.LBU, scratch, 8, offset)
+            else:
+                emit_i_type(self, OpCode.L, F3_L.LD, scratch, 8, offset)
+
         elif var.regt == RegT.F:
             emit_i_type(self, OpCode.FL, F3_FL.FLD, scratch, 8, offset)
 
@@ -137,7 +141,11 @@ class Emitter:
         offset = dest.offset_stack[0] if isinstance(dest.offset_stack, list) else dest.offset_stack
 
         if dest.regt == RegT.X:
-            emit_s(self, OpCode.OP_S, F3_S.SD, 8, source_reg, offset)
+            if getattr(dest, "size", 8) == 1:
+                emit_s(self, OpCode.OP_S, F3_S.SB, 8, source_reg, offset)
+            else:
+                emit_s(self, OpCode.OP_S, F3_S.SD, 8, source_reg, offset)
+
         elif dest.regt == RegT.F:
             emit_s(self, OpCode.OP_FS, F3_FS.FSD, 8, source_reg, offset)
 

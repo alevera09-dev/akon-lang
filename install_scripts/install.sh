@@ -3,13 +3,45 @@
 # Zonetic Installer — Linux / Termux (Android)
 #
 # Default: sparse checkout — downloads only src/zonc/*, scripts/*
-# Complete: in clone_compiler(), comment Clone-Sparse and
-#           uncomment Clone-Full to get the entire source tree.
+# Complete: run with --full to get the entire source tree.
 #
 # Usage:
 #   bash install.sh
-#   bash <(curl -s https://raw.githubusercontent.com/.../install.sh)
+#   bash install.sh --full
+#   bash <(curl -sSL https://raw.githubusercontent.com/alve-dev/zonetic-compiler/refs/heads/main/install_scripts/install.sh)
+#   bash <(curl -sSL https://raw.githubusercontent.com/alve-dev/zonetic-compiler/refs/heads/main/install_scripts/install.sh) --full
 # ==============================================================
+
+# ------------------------------------------------------------------
+# Arguments
+# ------------------------------------------------------------------
+FULL=0
+for arg in "$@"; do
+    case "$arg" in
+        -f|--full) FULL=1 ;;
+        -h|--help)
+            echo "Usage: bash install.sh [--full]"
+            echo "  --full, -f   Download the entire source tree (for contributors)"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg"
+            echo "Usage: bash install.sh [--full]"
+            exit 1
+            ;;
+    esac
+done
+
+# ------------------------------------------------------------------
+# Constants
+# ------------------------------------------------------------------
+ZONC_REPO="https://github.com/alve-dev/zonetic-lang-tree-walker-version.git"
+ZONVM_REPO="https://github.com/alve-dev/zonetic-vm.git"
+
+INSTALL_DIR="$HOME/.zonetic"
+ZONC_DIR="$INSTALL_DIR/.zonc"
+ZONVM_DIR="$INSTALL_DIR/.zonvm"
+LAUNCHER="$ZONC_DIR/scripts/zon_launcher.sh"
 
 # ------------------------------------------------------------------
 # ANSI colors
@@ -50,13 +82,31 @@ detect_platform() {
     if [ -d "/data/data/com.termux/files/usr" ]; then
         PLATFORM="Termux"
         BIN_DIR="$PREFIX/bin"
-        PKG_MANAGER="pkg"
         SUDO=""
+        PKG_UPDATE="pkg update -y"
+        PKG_INSTALL="pkg install -y"
+        GXX_PKG="clang"          # Termux provides g++ through clang
     else
         PLATFORM="Linux"
         BIN_DIR="/usr/local/bin"
-        PKG_MANAGER="sudo apt"
         SUDO="sudo"
+        GXX_PKG="g++"
+
+        if command -v apt &> /dev/null; then
+            PKG_UPDATE="sudo apt update -y"
+            PKG_INSTALL="sudo apt install -y"
+        elif command -v dnf &> /dev/null; then
+            PKG_UPDATE="true"
+            PKG_INSTALL="sudo dnf install -y"
+            GXX_PKG="gcc-c++"
+        elif command -v pacman &> /dev/null; then
+            PKG_UPDATE="sudo pacman -Sy"
+            PKG_INSTALL="sudo pacman -S --noconfirm"
+            GXX_PKG="gcc"
+        else
+            PKG_UPDATE="true"
+            PKG_INSTALL=""
+        fi
     fi
 }
 
@@ -80,6 +130,7 @@ ask_yn() {
 
 # ------------------------------------------------------------------
 # Helper: ensure a tool is installed, offering to install it if missing
+#   $1 = command to look for, $2 = package name to install
 # ------------------------------------------------------------------
 require_tool() {
     local cmd="$1"
@@ -94,14 +145,22 @@ require_tool() {
     local answer
     answer=$(ask_yn "'$cmd' is missing. Install it now? (y/n)")
 
-    if [[ "$answer" == "y" ]]; then
-        info "Installing '$cmd'..."
-        $PKG_MANAGER update -y > /dev/null 2>&1
-        $PKG_MANAGER install "$pkg" -y > /dev/null 2>&1
-        success "$cmd installed."
-    else
+    if [[ "$answer" != "y" ]]; then
         err "'$cmd' is required. Aborting setup."
     fi
+
+    if [ -z "$PKG_INSTALL" ]; then
+        err "No supported package manager found. Install '$cmd' manually and run this script again."
+    fi
+
+    info "Installing '$cmd'..."
+    $PKG_UPDATE > /dev/null 2>&1
+    $PKG_INSTALL "$pkg" > /dev/null 2>&1
+
+    if ! command -v "$cmd" &> /dev/null; then
+        err "Failed to install '$cmd'. Install it manually and run this script again."
+    fi
+    success "$cmd installed."
 }
 
 # ------------------------------------------------------------------
@@ -122,7 +181,8 @@ check_install_dir() {
 
         if [[ "$answer" == "y" ]]; then
             info "Cleaning directory..."
-            rm -rf "${INSTALL_DIR:?}"/*
+            # find also removes hidden entries (.zonc, .zonvm), which a plain /* would skip
+            find "${INSTALL_DIR:?}" -mindepth 1 -delete
         else
             done_ "Installation cancelled."
             exit 0
@@ -131,46 +191,57 @@ check_install_dir() {
 }
 
 # ------------------------------------------------------------------
-# Repository cloning
-#
-# TWO VARIANTS for the compiler:
-#   clone_compiler_sparse — downloads only src/zonc/*, scripts/, .gitignore
-#   clone_compiler_full   — downloads the entire repository (for contributors)
-#
-# In clone_compiler(), swap which one is called to switch between modes.
+# Repository syncing
 # ------------------------------------------------------------------
-clone_compiler_sparse() {
+init_remote() {
+    local dir="$1"
+    local url="$2"
+
+    git -C "$dir" init -q || err "git init failed in $dir"
+
+    if git -C "$dir" remote | grep -qx "origin"; then
+        git -C "$dir" remote set-url origin "$url"
+    else
+        git -C "$dir" remote add origin "$url"
+    fi
+}
+
+sync_compiler_sparse() {
     info "Syncing compiler with GitHub (sparse checkout)..."
-    cd "$ZONC_DIR" || err "Could not enter $ZONC_DIR"
+    init_remote "$ZONC_DIR" "$ZONC_REPO"
+    git -C "$ZONC_DIR" config core.sparseCheckout true
 
-    git init -q
-    git remote add origin https://github.com/alve-dev/zonetic-lang-tree-walker-version.git 2>/dev/null
-    git config core.sparseCheckout true
-
+    mkdir -p "$ZONC_DIR/.git/info"
     {
         echo "src/zonc/*"
         echo "scripts/*"
         echo ".gitignore"
-    } > .git/info/sparse-checkout
+    } > "$ZONC_DIR/.git/info/sparse-checkout"
 
-    git pull origin main --rebase -q
-    if [ $? -ne 0 ]; then err "Failed to sync compiler repository."; fi
+    if ! git -C "$ZONC_DIR" pull origin main --rebase -q; then
+        err "Failed to sync compiler repository."
+    fi
     success "Compiler downloaded."
 }
 
-clone_vm() {
-    info "Syncing VM with GitHub..."
-    cd "$ZONVM_DIR" || err "Could not enter $ZONVM_DIR"
-
-    git init -q
-    git remote add origin https://github.com/alve-dev/zonetic-vm.git 2>/dev/null
-    git pull origin main -q
-    if [ $? -ne 0 ]; then err "Failed to sync VM repository."; fi
-    success "VM downloaded."
+sync_compiler_full() {
+    info "Cloning full compiler..."
+    # git clone needs the target to be absent or empty
+    rm -rf "$ZONC_DIR"
+    if ! git clone "$ZONC_REPO" "$ZONC_DIR" -q; then
+        err "Failed to clone compiler repository."
+    fi
+    success "Compiler downloaded."
 }
 
-clone_compiler() {
-    clone_compiler_sparse
+sync_vm() {
+    info "Syncing VM with GitHub..."
+    init_remote "$ZONVM_DIR" "$ZONVM_REPO"
+
+    if ! git -C "$ZONVM_DIR" pull origin main -q; then
+        err "Failed to sync VM repository."
+    fi
+    success "VM downloaded."
 }
 
 # ------------------------------------------------------------------
@@ -198,25 +269,30 @@ main() {
     detect_platform
 
     separator
-    echo -e "${CYAN}Zonetic Installer v2.0 — $PLATFORM${RESET}"
+    if [ "$FULL" -eq 1 ]; then
+        echo -e "${CYAN}Zonetic Installer v2.0 — $PLATFORM (full)${RESET}"
+    else
+        echo -e "${CYAN}Zonetic Installer v2.0 — $PLATFORM${RESET}"
+    fi
     separator
 
     info "Checking dependencies..."
     require_tool "git"     "git"
     require_tool "python3" "python3"
-    require_tool "g++"     "g++"   
-
-    INSTALL_DIR="$HOME/.zonetic"
-    ZONC_DIR="$INSTALL_DIR/.zonc"
-    ZONVM_DIR="$INSTALL_DIR/.zonvm"
-    LAUNCHER="$ZONC_DIR/scripts/zon_launcher.sh"
+    require_tool "g++"     "$GXX_PKG"
 
     check_install_dir
 
-    mkdir -p "$ZONC_DIR" "$ZONVM_DIR"
+    mkdir -p "$INSTALL_DIR" "$ZONVM_DIR"
 
-    clone_compiler
-    clone_vm
+    if [ "$FULL" -eq 1 ]; then
+        sync_compiler_full
+    else
+        mkdir -p "$ZONC_DIR"
+        sync_compiler_sparse
+    fi
+
+    sync_vm
     link_launcher
 
     separator

@@ -5,6 +5,16 @@ class LiteralNode(NodeExpr):
     pass
 
 
+class ArrayLiteral(LiteralNode):
+    def __init__(
+        self,
+        data: list[NodeExpr],
+        span: Span = None
+        ) -> None:
+
+        self.data = data
+        self.span = span
+        
 class IntLiteral(LiteralNode):
     def __init__(
         self,

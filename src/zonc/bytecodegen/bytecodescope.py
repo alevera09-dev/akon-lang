@@ -35,6 +35,7 @@ class ZonVar:
     offset_stack:  int | None = None
     is_global:     bool = False
     offset_global: int | None = None
+    size:          int = 8  # Default size is 8 bytes (64-bit for ints/floats)
 
 
 # ------------------------------------------------------------------
@@ -72,19 +73,21 @@ class SymbolTable:
 
     def define_global(self, name: str, offset_global: int, zontype: ZonType) -> None:
         """Register a global variable at a fixed gp-relative offset."""
+        size = 1 if zontype.num in (3, 4, 5) else 8 # 1-byte types (bool, char, etc.) else 8
         self._scopes[-1][name] = ZonVar(
             reg=None, regt=None, zontype=zontype,
-            is_global=True, offset_global=offset_global,
+            is_global=True, offset_global=offset_global, size=size
         )
 
     def define(self, name: str, zontype: ZonType) -> ZonVar | None:
         """Assign the next free integer s-register to name.
         Returns the ZonVar on success, None if all s-registers are taken.
         """
+        size = 1 if zontype.num in (3, 4, 5) else 8 # 1-byte types (bool, char, etc.) else 8
         used = {var.reg for scope in self._scopes for var in scope.values() if var.regt == RegT.X}
         for r in _SAVED_X:
             if r not in used:
-                var = ZonVar(r, RegT.X, zontype)
+                var = ZonVar(r, RegT.X, zontype, size=size)
                 self._scopes[-1][name] = var
                 return var
         return None
@@ -99,6 +102,15 @@ class SymbolTable:
                 self._scopes[-1][name] = ZonVar(r, RegT.F, zontype)
                 return r
         return None
+
+    def define_stack(self, name: str, zontype: ZonType, offset_stack: int, size: int = 8) -> ZonVar:
+        """Register a spilled local variable at a specific stack offset."""
+        var = ZonVar(
+            reg=None, regt=RegT.X if zontype.num != 2 else RegT.F, 
+            zontype=zontype, offset_stack=offset_stack, size=size
+        )
+        self._scopes[-1][name] = var
+        return var
 
     # ------------------------------------------------------------------
     # Lookup and removal

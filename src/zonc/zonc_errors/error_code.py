@@ -58,6 +58,8 @@ class ErrorCode(Enum):
     E2033 = auto()
     E2034 = auto()
     E2035 = auto()
+    E2036 = auto()
+    E2037 = auto()
     
     # Parser Warnings
     W2001 = auto()
@@ -116,6 +118,7 @@ class ErrorCode(Enum):
     E3051 = auto()
     E3052 = auto()
     E3053 = auto()
+    E3054 = auto()
     
     
     # Semantics Warnings

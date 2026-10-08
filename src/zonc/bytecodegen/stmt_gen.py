@@ -41,53 +41,76 @@ def _move_to_return_reg(emitter, reg: ZonVar) -> None:
 
 
 def _emit_array_assignment(emitter, node: AssignmentStmt) -> None:
-    """Handles assignment when target is an IndexExpr (e.g., arr[9] = value).
-    For now, it assumes the index is a literal integer for testing purposes.
+    """Handles assignment when target is an IndexExpr (e.g., arr[index] = value).
+    
+    Dynamically resolves cell sizes to emit SB/SD for integers and booleans, 
+    or FSD for floating-point values based on physical element byte sizes.
     """
     array_expr = node.target
     array_name = array_expr.name
 
     var_info = emitter.symbol_table.resolve(array_name)
-    
+    element_size = var_info.zontype.get_size_in_bytes()
+
     val_reg = generate_expr(emitter, node.value)
     val_operand = emitter._read_operand(val_reg, _scratch(emitter, val_reg.regt))
 
+    # --- Case A: Compile-time constant literal index ---
     if isinstance(array_expr.idx_expr, IntLiteral):
         literal_index = array_expr.idx_expr.value
-        byte_offset = literal_index * 8
+        byte_offset = literal_index * element_size
 
         target_offset = var_info.offset_stack + byte_offset
 
         if val_reg.regt == RegT.X:
-            emit_s(emitter, OpCode.OP_S, F3_S.SD, 2, val_operand, target_offset)
+            if element_size == 1:
+                emit_s(emitter, OpCode.OP_S, F3_S.SB, 8, val_operand, target_offset)
+
+            else:
+                emit_s(emitter, OpCode.OP_S, F3_S.SD, 8, val_operand, target_offset)
+
         else:
-            emit_s(emitter, OpCode.OP_FS, F3_FS.FSD, 2, val_operand, target_offset)
+            emit_s(emitter, OpCode.OP_FS, F3_FS.FSD, 8, val_operand, target_offset)
 
         emitter.reg_manager.free_temp(val_reg)
 
+    # --- Case B: Dynamic index evaluation at runtime ---
     else:
         idx_reg = generate_expr(emitter, array_expr.idx_expr)
         idx_operand = emitter._read_operand(idx_reg, emitter.REG_SCRATCH_X)
         scratch_size = 30
 
-        array_size = var_info.zontype.size.value
+        # Bounds Checking
+        array_size = var_info.zontype.size
         emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, scratch_size, 0, array_size)
         valid_label = emitter.label_manager.create()
 
         emit_b_type(emitter, OpCode.OP_B, F3_B.BLTU, idx_operand, scratch_size, valid_label)
-        emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 17, 0, -900)
+        emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 17, 0, -900)  # Out of bounds error signal
         emit_ecall(emitter) 
 
         emitter.label_manager.place_label(valid_label, emitter.get_pc())
 
         scratch_addr = emitter.REG_SCRATCH_X
 
-        emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.SLL_SLLI, scratch_addr, idx_operand, 3)
-        emit_r_type(emitter, OpCode.OP, F3_ALU.ADD_SUB, F7.STANDARD, scratch_addr, 2, scratch_addr)
+        if element_size == 8:
+            emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.SLL_SLLI, scratch_addr, idx_operand, 3)
+
+        elif element_size == 4:
+            emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.SLL_SLLI, scratch_addr, idx_operand, 2)
+
+        else:
+            emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, scratch_addr, idx_operand, 0)
+
+        emit_r_type(emitter, OpCode.OP, F3_ALU.ADD_SUB, F7.STANDARD, scratch_addr, 8, scratch_addr)
         emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, scratch_addr, scratch_addr, var_info.offset_stack)
 
         if val_reg.regt == RegT.X:
-            emit_s(emitter, OpCode.OP_S, F3_S.SD, scratch_addr, val_operand, 0)
+            if element_size == 1:
+                emit_s(emitter, OpCode.OP_S, F3_S.SB, scratch_addr, val_operand, 0)
+
+            else:
+                emit_s(emitter, OpCode.OP_S, F3_S.SD, scratch_addr, val_operand, 0)
 
         else:
             emit_s(emitter, OpCode.OP_FS, F3_FS.FSD, scratch_addr, val_operand, 0)
@@ -95,16 +118,55 @@ def _emit_array_assignment(emitter, node: AssignmentStmt) -> None:
         emitter.reg_manager.free_temp(idx_reg)
         emitter.reg_manager.free_temp(val_reg)
 
+
+def _emit_array_literal(emitter, fp_offset: int, declared_size: int, literal: ArrayLiteral, type_arr: ZonType) -> None:
+    element_size = type_arr.get_size_in_bytes()
+    total_bytes = declared_size * element_size
+
+    # zero out the whole declared area first
+    emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 10, 8, fp_offset)
+    emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 11, 0, total_bytes)
+    emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 17, 0, -200)
+    emit_ecall(emitter)
+
+    # write each element at its compile-time offset
+    for i, expr in enumerate(literal.data):
+        reg = generate_expr(emitter, expr)
+        src = emitter._read_operand(reg, emitter.REG_SCRATCH_X)
+
+        curr_offset = fp_offset + (i * element_size)
+
+        if element_size == 8:
+            emit_s(emitter, OpCode.OP_S, F3_S.SD, 8, src, curr_offset)
+
+        elif element_size == 1:
+            emit_s(emitter, OpCode.OP_S, F3_S.SB, 8, src, curr_offset)
+
+        emitter.reg_manager.free_temp(reg)
+
+
 def _emit_assignment(emitter, node: AssignmentStmt) -> None:
+    if isinstance(node.value, ArrayLiteral) and isinstance(node.target, str):
+        slot = emitter.symbol_table.resolve(node.target)
+        declared_size = slot.zontype.size
+        _emit_array_literal(emitter, slot.offset_stack, declared_size, node.value, slot.zontype)
+        return
+     
     slot = emitter.symbol_table.resolve(node.target)
 
     if slot.is_global:
         reg = generate_expr(emitter, node.value, slot.zontype.num)
         src = emitter._read_operand(reg, _scratch(emitter, reg.regt))
         if slot.zontype.num in (1, 3, 4, 6):
-            emit_s(emitter, OpCode.OP_S,  F3_S.SD,   3, src, slot.offset_global)
+            if slot.size == 1:
+                emit_s(emitter, OpCode.OP_S,  F3_S.SB,   3, src, slot.offset_global)
+
+            else:
+                emit_s(emitter, OpCode.OP_S,  F3_S.SD,   3, src, slot.offset_global)
+
         elif slot.zontype.num in (2, 7):
             emit_s(emitter, OpCode.OP_FS, F3_FS.FSD, 3, src, slot.offset_global)
+
         emitter.reg_manager.free_temp(reg)
         return
 
@@ -143,20 +205,29 @@ def _emit_assignment(emitter, node: AssignmentStmt) -> None:
 def _alloc_var(emitter, regt: RegT, var_type: ZonType) -> ZonVar:
     """Allocate a ZonVar: prefer an s-register, spill to stack if none free."""
     from .bytecodescope import _SAVED_X, _SAVED_F
+    is_one_byte = var_type.num in (3, ) # bool
+    size = 1 if is_one_byte else 8
+
     saved = _SAVED_F if regt == RegT.F else _SAVED_X
     used  = {v.reg for s in emitter.symbol_table._scopes for v in s.values()
              if v.reg is not None and v.regt == regt}
     free  = next((r for r in saved if r not in used), None)
 
     if free is not None:
-        return ZonVar(free, regt, var_type)
+        return ZonVar(free, regt, var_type, size=size)
+    
+    # Si es de 1 byte y tenemos el asignador de bloques listo
+    if is_one_byte and frame.bool_slot is not None:
+        base_offset, byte_idx = frame.bool_slot.allocate_slot()
+        fp_offset = base_offset + byte_idx - frame.bytes_needed
+        return ZonVar(None, regt, var_type, offset_stack=fp_offset, size=1)
 
     frame = emitter.offset_stack[-1]
     fp_offset = frame.spill_ptr - frame.bytes_needed
     frame.spill_ptr -= 8
     frame[0] = frame.spill_ptr
 
-    return ZonVar(None, regt, var_type, offset_stack=fp_offset)
+    return ZonVar(None, regt, var_type, offset_stack=fp_offset, size=size)
 
 
 def _emit_caller_save(emitter) -> tuple[list, list, int]:
@@ -244,7 +315,6 @@ def _emit_call_args(emitter, params: list) -> None:
 
 def generate_stmt(emitter, node) -> None:
     match node:
-
         # --------------------------------------------------------------
         case DeclarationStmt():
             if emitter.symbol_table.exists_here(node.name):
@@ -252,12 +322,12 @@ def generate_stmt(emitter, node) -> None:
             
             if node.type.size is not None:
                 frame       = emitter.offset_stack[-1]
-                total_bytes = node.type.size.value * 8  # por ahora todo 8 bytes
+                total_bytes = node.type.size * node.type.get_size_in_bytes()  # por ahora todo 8 bytes
                 
                 frame.array_ptr -= total_bytes
                 fp_offset = frame.array_ptr - frame.bytes_needed
                 
-                var = ZonVar(None, RegT.X, node.type, offset_stack=fp_offset)
+                var = ZonVar(None, RegT.X, node.type, offset_stack=fp_offset, size=total_bytes)
                 emitter.symbol_table._scopes[-1][node.name] = var
 
                 emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 10, 8, fp_offset)
@@ -286,6 +356,23 @@ def generate_stmt(emitter, node) -> None:
             is_float = var_type.num in (2, 7)
             regt     = RegT.F if is_float else RegT.X
             val      = node.assign_stmt.value
+
+            if isinstance(val, ArrayLiteral):
+                frame       = emitter.offset_stack[-1]
+                declared_size = len(val.data) if var_type.size is None else var_type.size
+                total_bytes = declared_size * var_type.get_size_in_bytes()
+
+                frame.array_ptr -= total_bytes
+                fp_offset = frame.array_ptr - frame.bytes_needed
+
+                # actualizar el zontype con el size inferido si no tenia
+                if var_type.size is None:
+                    var_type.size = IntLiteral(declared_size, node.decl_stmt.span)
+
+                var = ZonVar(None, RegT.X, var_type, offset_stack=fp_offset, size=total_bytes)
+                emitter.symbol_table._scopes[-1][var_name] = var
+                _emit_array_literal(emitter, fp_offset, declared_size, val, var_type)
+                return  # ← no cae al bloque general
 
             # evaluate the right-hand side into a scratch/temp register
             if isinstance(val, (IntLiteral, BoolLiteral)):

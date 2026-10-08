@@ -213,6 +213,20 @@ def generate_expr(emitter, node, target_type=None) -> ZonVar:
 def _gen_binary(emitter, node: BinaryExpr, is_w: bool, is_s: bool) -> ZonVar:
     op = node.operator
 
+    if op == Operator.AND:
+        reg, rd = _alloc_and_resolve(emitter, RegT.X)
+        _gen_cond_and(emitter, node, label=None, result_reg=rd)
+        emitter._write_result(reg, rd)
+        reg.zontype = ZonType(3, "bool")
+        return reg
+
+    if op == Operator.OR:
+        reg, rd = _alloc_and_resolve(emitter, RegT.X)
+        _gen_cond_or(emitter, node, label=None, result_reg=rd)
+        emitter._write_result(reg, rd)
+        reg.zontype = ZonType(3, "bool")
+        return reg
+
     # -- string ops --
     if op == Operator.EQ_STR:
         reg = _emit_eq_str(emitter, node)
@@ -252,6 +266,7 @@ def _gen_binary(emitter, node: BinaryExpr, is_w: bool, is_s: bool) -> ZonVar:
             emitter.reg_manager.free_temp(src_reg)
             reg.zontype = ZonType(1, "int64")
             return reg
+        
         if op == Operator.ADD and isinstance(node.left, IntLiteral) and -2048 <= node.left.value <= 2047:
             src_reg = generate_expr(emitter, node.right)
             src     = emitter._read_operand(src_reg, emitter.REG_SCRATCH_X)
@@ -263,7 +278,6 @@ def _gen_binary(emitter, node: BinaryExpr, is_w: bool, is_s: bool) -> ZonVar:
             reg.zontype = ZonType(1, "int64")
             return reg
 
-    # -- general arithmetic --
     left  = generate_expr(emitter, node.left)
     right = generate_expr(emitter, node.right)
 
@@ -308,7 +322,7 @@ def _gen_binary(emitter, node: BinaryExpr, is_w: bool, is_s: bool) -> ZonVar:
     if op == Operator.LT:
         return _gen_lt(emitter, left, right)
     if op == Operator.GT:
-        return _gen_lt(emitter, right, left)       # swap operands
+        return _gen_not(emitter, _gen_lt(emitter, left, right))
     if op == Operator.GE:
         return _gen_not(emitter, _gen_lt(emitter, left, right))
     if op == Operator.LE:
@@ -317,21 +331,6 @@ def _gen_binary(emitter, node: BinaryExpr, is_w: bool, is_s: bool) -> ZonVar:
         return _gen_eq(emitter, left, right, node.left, node.right)
     if op == Operator.NE:
         return _gen_not(emitter, _gen_eq(emitter, left, right, node.left, node.right))
-
-    # -- logical (short-circuit) --
-    if op == Operator.AND:
-        reg, rd = _alloc_and_resolve(emitter, RegT.X)
-        _gen_cond_and(emitter, node, label=None, result_reg=rd)
-        emitter._write_result(reg, rd)
-        reg.zontype = ZonType(3, "bool")
-        return reg
-
-    if op == Operator.OR:
-        reg, rd = _alloc_and_resolve(emitter, RegT.X)
-        _gen_cond_or(emitter, node, label=None, result_reg=rd)
-        emitter._write_result(reg, rd)
-        reg.zontype = ZonType(3, "bool")
-        return reg
 
     # -- bitwise --
     if op == Operator.BAND:  return _gen_bitwise(emitter, node, F3_ALU.AND_ANDI, F7.STANDARD)
@@ -489,112 +488,86 @@ def _gen_unary(emitter, node: UnaryExpr, is_w: bool) -> ZonVar:
 # Index expression
 # ------------------------------------------------------------------
 def _emit_array_index(emitter, node: IndexExpr) -> ZonVar:
-    """Handles array indexing (e.g., loading value from arr[9]).
-    For now, it assumes the index is a literal integer for testing purposes.
+    """Handles array indexing (e.g., loading value from arr[index] into a temp register).
+    
+    Dynamically resolves cell sizes to emit LBU/LD for integers and booleans,
+    or FLD for floating-point values based on physical element byte sizes.
     """
     array_name = node.name
     var_info = emitter.symbol_table.resolve(array_name)
 
-    if isinstance(node, IntLiteral):
+    element_size = var_info.zontype.get_size_in_bytes()
+
+    element_type_num = var_info.zontype.get_array_element_type()[0]
+    reg_type = RegT.F if element_type_num in {2, 7} else RegT.X
+
+    dest_reg = emitter.reg_manager.alloc_temp() if reg_type == RegT.X else emitter.reg_manager.alloc_ftemp()
+
+    # --- Case A: Compile-time constant literal index ---
+    if isinstance(node.idx_expr, IntLiteral):
         literal_index = node.idx_expr.value
-        byte_offset = literal_index * 8
+        byte_offset = literal_index * element_size
         target_offset = var_info.offset_stack + byte_offset
 
-        element_type_num = var_info.zontype.get_array_element_type()
-        reg_type = RegT.F if element_type_num in {2, 7} else RegT.X
-
-        dest_reg = emitter.reg_manager.alloc_temp() if reg_type == RegT.X else emitter.reg_manager.alloc_ftemp()
-        emitter._write_result(dest_reg, _scratch(emitter, reg_type))
-
         if reg_type == RegT.X:
-            emit_i_type(emitter, OpCode.L, F3_L.LD, dest_reg, 2, target_offset)
+            if element_size == 1:
+                emit_i_type(emitter, OpCode.L, F3_L.LBU, dest_reg.reg, 8, target_offset)
+
+            else:
+                emit_i_type(emitter, OpCode.L, F3_L.LD, dest_reg.reg, 8, target_offset)
 
         else:
-            emit_f_type(emitter, OpCode.FL, F3_FL.FLD, dest_reg, 2, target_offset)
+            emit_f_type(emitter, OpCode.FL, F3_FL.FLD, dest_reg.reg, 8, target_offset)
+
+        dest_reg.zontype.num = element_type_num
 
         return dest_reg
 
+    # --- Case B: Dynamic index evaluation at runtime ---
     else:
         idx_reg = generate_expr(emitter, node.idx_expr)
         idx_operand = emitter._read_operand(idx_reg, emitter.REG_SCRATCH_X)
 
+        # Bounds Checking
         scratch_size = 30 
-        
-        array_size = var_info.zontype.size.value
+        array_size = var_info.zontype.size
         emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, scratch_size, 0, array_size)
         valid_label = emitter.label_manager.create()
 
         emit_b_type(emitter, OpCode.OP_B, F3_B.BLTU, idx_operand, scratch_size, valid_label)
-        emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 17, 0, -900)
+        emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 17, 0, -900)  # Out of bounds error signal
         emit_ecall(emitter) 
 
         emitter.label_manager.place_label(valid_label, emitter.get_pc())
         scratch_addr = emitter.REG_SCRATCH_X
 
-        emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.SLL_SLLI, scratch_addr, idx_operand, 3)
-        emit_r_type(emitter, OpCode.OP, F3_ALU.ADD_SUB, F7.STANDARD, scratch_addr, 2, scratch_addr)
+        if element_size == 8:
+            emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.SLL_SLLI, scratch_addr, idx_operand, 3)
+
+        elif element_size == 4:
+            emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.SLL_SLLI, scratch_addr, idx_operand, 2)
+
+        else:
+            emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, scratch_addr, idx_operand, 0)
+
+        emit_r_type(emitter, OpCode.OP, F3_ALU.ADD_SUB, F7.STANDARD, scratch_addr, 8, scratch_addr)
         emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, scratch_addr, scratch_addr, var_info.offset_stack)
 
-        element_type_num = var_info.zontype.get_array_element_type()
-        reg_type = RegT.F if element_type_num in {2, 7} else RegT.X
-
-        dest_reg = emitter.reg_manager.alloc_temp()
         dest_operand = emitter._read_operand(dest_reg, _scratch(emitter, reg_type))
 
         if reg_type == RegT.X:
-            emit_i_type(emitter, OpCode.L, F3_L.LD, dest_operand, scratch_addr, 0)
+            if element_size == 1:
+                emit_i_type(emitter, OpCode.L, F3_L.LBU, dest_operand, scratch_addr, 0)
+
+            else:
+                emit_i_type(emitter, OpCode.L, F3_L.LD, dest_operand, scratch_addr, 0)
 
         else:
             emit_i_type(emitter, OpCode.FL, F3_FL.FLD, dest_operand, scratch_addr, 0)
 
         emitter.reg_manager.free_temp(idx_reg)
+        dest_reg.zontype.num = element_type_num
         return dest_reg
-
-"""def _gen_index(emitter, node: IndexExpr) -> ZonVar:
-    symbol = emitter.symbol_table.resolve(node.name)
-
-    if isinstance(node.index, IntLiteral):
-        offset = symbol.offset_stack + node.index.value * 8
-        reg, rd = _alloc_and_resolve(emitter, RegT.X)
-        emit_i_type(emitter, OpCode.L, F3_L.LD, rd, 8, offset)
-        emitter._write_result(reg, rd)
-        reg.zontype = symbol.zontype
-        return reg
-
-    # dynamic index — bounds check via ecall 1947, then load
-    idx_reg = generate_expr(emitter, node.index)
-    src_i   = emitter._read_operand(idx_reg, emitter.REG_SCRATCH_X)
-
-    emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 10, src_i, 0)
-    emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 11, 0, symbol.zontype.size.value)
-
-    valid_label = emitter.label_manager.create()
-    emit_b_type(emitter, OpCode.OP_B, F3_B.BLTU, 10, 11, valid_label)
-    emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 17, 0, 1947)
-    emit_ecall(emitter)
-    emitter.label_manager.place_label(valid_label, emitter.get_pc())
-
-    offset_reg, rd_off = _alloc_and_resolve(emitter, RegT.X)
-    emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.SLL_SLLI, rd_off, 10, 3)
-    emitter._write_result(offset_reg, rd_off)
-
-    dir_reg, rd_dir = _alloc_and_resolve(emitter, RegT.X)
-    emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, rd_dir, 8, symbol.offset_stack)
-    emitter._write_result(dir_reg, rd_dir)
-
-    src_off = emitter._read_operand(offset_reg, 30 if rd_dir == emitter.REG_SCRATCH_X else emitter.REG_SCRATCH_X)
-    emit_r_type(emitter, OpCode.OP, F3_ALU.ADD_SUB, F7.STANDARD, rd_dir, rd_dir, src_off)
-    emitter._write_result(dir_reg, rd_dir)
-
-    result, rd_res = _alloc_and_resolve(emitter, RegT.X)
-    emit_i_type(emitter, OpCode.L, F3_L.LD, rd_res, rd_dir, 0)
-    emitter._write_result(result, rd_res)
-
-    emitter.reg_manager.free_temp(idx_reg)
-    emitter.reg_manager.free_temp(offset_reg)
-    emitter.reg_manager.free_temp(dir_reg)
-    result.zontype = symbol.zontype
-    return result"""
 
 
 # ------------------------------------------------------------------

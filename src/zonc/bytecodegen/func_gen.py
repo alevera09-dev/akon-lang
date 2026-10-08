@@ -43,6 +43,28 @@ from dataclasses import dataclass
 # ------------------------------------------------------------------
 # Frame Info
 # ------------------------------------------------------------------
+class OneByteSpillAllocator:
+     """
+    Manages allocation of individual byte-sized slots inside 8-byte aligned spill blocks.
+    Used for packing 1-byte data types (bool, char, int8, uint8) together to save space.
+     Allocates downward on the stack (subtracting 8 bytes whenever the current block is filled).
+     """
+     def __init__(self, base_offset: int):
+        self.base_offset = base_offset # Base offset of the first 8-byte block
+        self.byte_index = 0             # Current byte slot (0 to 7) inside the current block
+ 
+     def allocate_slot(self) -> tuple[int, int]:
+         """
+         Returns (sp_offset, byte_index) for the next available 1-byte variable.
+         Moves to a new 8-byte block if the current one is full.
+         """
+         if self.byte_index >= 8:
+             self.base_offset -= 8
+             self.byte_index = 0
+         
+         allocated = (self.base_offset, self.byte_index)
+         self.byte_index += 1
+         return allocated
 
 @dataclass
 class FrameInfo(list):
@@ -50,7 +72,7 @@ class FrameInfo(list):
     has_call: bool
     saved_regs: tuple
     used_heap: bool
-    bool_slot: object = None
+    one_byte_slot: OneByteSpillAllocator = None
     array_ptr: int = 0
     array_top: int = 0
     spill_ptr: int = 0
@@ -58,7 +80,7 @@ class FrameInfo(list):
     def __post_init__(self):
         super().__init__([
             self.spill_ptr, self.bytes_needed, self.has_call, 
-            self.saved_regs, self.used_heap, self.bool_slot, self.array_ptr
+            self.saved_regs, self.used_heap, self.one_byte_slot, self.array_ptr
         ])
 
 
@@ -71,38 +93,62 @@ def prologue(emitter, stmts: list, params: list = None) -> None:
     allocator   = LinearScanRegisterAllocation(num_available_regs=7, num_available_fregs=12)
     bytes_needed, has_call, used_s, used_heap = allocator.analyze_function(stmts, params)
     array_bytes = allocator.array_bytes
+     
+    # Calculate the number of spilled 1-byte variables from register analysis
+    available_s_regs = len(allocator._seen_ints)  # S-regs already claimed by standard integers
+    remaining_s_regs = max(0, 7 - len(used_s[0]))  # Remaining integer S-registers
+    extra_one_bytes  = max(0, len(allocator._seen_one_bytes) - remaining_s_regs)
+     
 
+    if extra_one_bytes > 0:
+        spilled_one_byte_bytes = ((extra_one_bytes + 7) // 8) * 8
+    else:
+        spilled_one_byte_bytes = 0
+ 
     # allocate frame and save s0 (frame pointer) at the top
     emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 2, 2, -bytes_needed)
     emit_s(emitter, OpCode.OP_S, F3_S.SD, 2, 8, bytes_needed - 8)
-
+ 
     offset = bytes_needed - 16
-
+ 
     if has_call:
         emit_s(emitter, OpCode.OP_S, F3_S.SD, 2, 1, offset)
         offset -= 8
-
+ 
     for reg in used_s[0]:
         emit_s(emitter, OpCode.OP_S, F3_S.SD, 2, reg, offset)
         offset -= 8
-
+ 
     for reg in used_s[1]:
         emit_s(emitter, OpCode.OP_FS, F3_FS.FSD, 2, reg, offset)
         offset -= 8
+ 
+    # Mark current spill pointer for normal 8-byte variables and temporaries
+    spill_ptr = offset
+     
 
+    # Reserve aligned space for packed 1-byte variables right below the spilled registers/temps
+    if spilled_one_byte_bytes > 0:
+        one_byte_allocator = OneByteSpillAllocator(base_offset=offset - 8) # Offset of first block (aligned to 8 bytes)
+        offset -= spilled_one_byte_bytes
+    else:
+        one_byte_allocator = None
+ 
     # reserve space for stack arrays — spill slots go below this area
     array_top = offset
     offset -= array_bytes
     array_ptr = offset
-    spill_ptr = offset 
-
+    
+    # Standard spill pointer moves past the one-byte area and arrays to prevent overlapping
+    spill_ptr = offset
+ 
     emit_i_type(emitter, OpCode.OP_IMM, F3_ALU.ADD_SUB, 8, 2, bytes_needed)
     frame = FrameInfo(
         bytes_needed=bytes_needed,
         has_call=has_call,
         saved_regs=used_s,
         used_heap=used_heap,
-        bool_slot=None,
+        one_byte_slot=one_byte_allocator, # Keeping backward compatibility, mapped to one_byte_allocator
         array_ptr=array_ptr,
         array_top=array_top,
         spill_ptr=spill_ptr

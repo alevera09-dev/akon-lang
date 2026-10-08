@@ -193,6 +193,21 @@ class TypeInferenceMixin:
                 return (symbol.zontype, copy.deepcopy(symbol.scope_object))
             return symbol.zontype
         
+        # -- literal array --
+        if isinstance(expr, ArrayLiteral):
+            type_of_first_index = self._infer(expr.data[0], scope)
+            for node_expr in expr.data[1:]:
+                type_current_index = self._infer(node_expr, scope)
+                if type_current_index != type_of_first_index:
+                    self._diag.emit(
+                        ErrorCode.E3054, {"first_type": type_of_first_index.name, "current_type": type_current_index.name},
+                        [expr.span], [(node_expr.span, "Expected {first_type}, found {current_type}")]
+                    )
+                    return e
+            
+            type_num, type_name = type_of_first_index.to_array_type()
+            return ZonType(type_num, type_name, len(expr.data))
+
         # -- array index access --
         if isinstance(expr, IndexExpr):
             symbol = scope.get(expr.name)

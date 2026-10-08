@@ -10,13 +10,15 @@ The results are consumed by the prologue/epilogue emitters in func_gen.py.
 
 How the frame size is calculated
 ---------------------------------
-  bytes_needed = (spilled_vars * 8) + (spilled_temps * 8) + 16 + array_bytes + caller_save_bytes
+  bytes_needed = (spilled_vars * 8) + (spilled_bool_blocks) + (spilled_temps * 8) + 16 + array_bytes + caller_save_bytes
 
-  - spilled_vars:       integer/float variables that exceed the s-register budget
-  - spilled_temps:      temporary registers that exceed the t-register budget
-  - 16:                 always reserved for s0 (frame pointer) and ra (if has_call)
-  - array_bytes:        stack space allocated explicitly for static arrays
-  - caller_save_bytes:  stack space reserved for saving live temporaries around function calls
+  - spilled_vars:               integer/float variables that exceed the s-register budget
+  - spilled_one_byte_blocks:    packed block bytes (ceil(n_one_bytes / 8) * 8) for overflow 1-byte vars
+  - spilled_temps:              temporary registers that exceed the t-register budget
+  - spilled_temps:              temporary registers that exceed the t-register budget
+  - 16:                         always reserved for s0 (frame pointer) and ra (if has_call)
+  - array_bytes:                stack space allocated explicitly for static arrays
+  - caller_save_bytes:          stack space reserved for saving live temporaries around function calls
 
 The result is rounded up to the next 16-byte boundary (ABI alignment).
 """
@@ -34,6 +36,9 @@ _SAVED_F = [8, 9,  18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
 class LinearScanRegisterAllocation:
 
     def __init__(self, num_available_regs: int = 5, num_available_fregs: int = 10) -> None:
+        # Type numbers: 3 for bool, and we reserve slots for future 1-byte types (e.g., char/bytes)
+        self.ONE_BYTE_TYPES = {3}
+
         self._num_regs  = num_available_regs
         self._num_fregs = num_available_fregs
 
@@ -46,6 +51,7 @@ class LinearScanRegisterAllocation:
         # variable names seen during the scan
         self._seen_ints:   set[str] = set()
         self._seen_floats: set[str] = set()
+        self._seen_one_bytes: set[str] = set()
 
         self.has_call  = False
         self.used_heap = False
@@ -76,24 +82,50 @@ class LinearScanRegisterAllocation:
         # Walk the AST to simulate register pressure and identify function calls
         self._scan_list(stmts)
 
-        # variables that don't fit in s-registers spill to the stack
-        extra_ints   = max(0, len(self._seen_ints)   - len(_SAVED_X))
+        # -----------------
+        # Register Budget Assignment
+        # -----------------
+
+        # Assign physical s-registers to integers first
+        available_s_regs = len(_SAVED_X)
+        allocated_ints   = min(len(self._seen_ints), available_s_regs)
+        extra_ints       = max(0, len(self._seen_ints) - available_s_regs)
+        
+        # Remaining s-registers are open for 1-byte variables
+        remaining_s_regs  = max(0, available_s_regs - allocated_ints)
+        allocated_one_bytes = min(len(self._seen_one_bytes), remaining_s_regs)
+        extra_one_bytes     = max(0, len(self._seen_one_bytes) - remaining_s_regs)
+
+        # Float variables use their own separate physical s-registers
         extra_floats = max(0, len(self._seen_floats) - len(_SAVED_F))
 
         # temps that don't fit in t-registers also spill
         temp_spill  = max(0, self._max_regs  - self._num_regs)
         ftemp_spill = max(0, self._max_fregs - self._num_fregs)
 
-        total_slots  = extra_ints + extra_floats + temp_spill + ftemp_spill
+        # -----------------
+        # Packed One-Byte Variables Space Calculation
+        # -----------------
+        # One-byte variables that spilled are packed 8 to a block (8 bytes per block)
+        if extra_one_bytes > 0:
+            spilled_one_byte_blocks = ((extra_one_bytes + 7) // 8) * 8
         
+        else:
+            spilled_one_byte_blocks = 0
+
+        # Compute final standard 8-byte slots
+        total_slots  = extra_ints + extra_floats + temp_spill + ftemp_spill
+
         # Now calculating frame layout cleanly with separate properties
-        bytes_needed = (total_slots * 8) + 16 + self.array_bytes + self.caller_save_bytes
+        bytes_needed = (total_slots * 8) + spilled_one_byte_blocks + 16 + self.array_bytes + self.caller_save_bytes
 
         # RISC-V ABI requires 16-byte stack alignment
         if bytes_needed % 16 != 0:
             bytes_needed += 16 - (bytes_needed % 16)
 
-        used_save_x = _SAVED_X[:min(len(self._seen_ints),   len(_SAVED_X))]
+        # Register lists of used registers for saving/restoring
+        total_allocated_x = allocated_ints + allocated_one_bytes
+        used_save_x = _SAVED_X[:total_allocated_x]
         used_save_f = _SAVED_F[:min(len(self._seen_floats), len(_SAVED_F))]
 
         return bytes_needed, self.has_call, (used_save_x, used_save_f), self.used_heap
@@ -107,7 +139,7 @@ class LinearScanRegisterAllocation:
         for stmt in stmts:
             if isinstance(stmt, DeclarationStmt) and stmt.type.size is not None:
                 if isinstance(stmt.type.size, IntLiteral):
-                    total += 8 * stmt.type.size.value
+                    total += stmt.type.get_size_in_bytes() * stmt.type.size.value
 
             elif isinstance(stmt, WhileForm):
                 total += self._get_array_space(stmt.block_expr.stmts)
@@ -136,6 +168,7 @@ class LinearScanRegisterAllocation:
         self._max_regs  = 0
         self._max_fregs = 0
         self._seen_ints.clear()
+        self._seen_one_bytes.clear()
         self._seen_floats.clear()
         self.has_call          = False
         self.used_heap         = False
@@ -148,8 +181,12 @@ class LinearScanRegisterAllocation:
 
     def _register_var(self, name: str, type_num: int) -> None:
         """Add a variable to the appropriate seen-set based on its type."""
-        if type_num in (1, 3, 6):
+        if type_num in (1, 6):
             self._seen_ints.add(name)
+
+        elif type_num in self.ONE_BYTE_TYPES:
+            self._seen_one_bytes.add(name)
+
         elif type_num in (2, 7):
             self._seen_floats.add(name)
 

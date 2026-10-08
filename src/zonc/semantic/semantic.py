@@ -37,7 +37,7 @@ class Semantic(TypeInferenceMixin):
         self._current_func: FuncSymbol | None = None
         self._loop_depth: int = 0
         self.has_main = False
-        self.ARRAY_FAMILY = {8}
+        self.ARRAY_FAMILY = {8, 9, 10}
 
     # ------------------------------------------------------------------
     # Built-in registration
@@ -297,8 +297,12 @@ class Semantic(TypeInferenceMixin):
     def _check_initialization(self, stmt: InitializationStmt, scope: Environment) -> None:
         inferred = self._infer(stmt.assign_stmt.value, scope, name=stmt.assign_stmt.target)
         struct_scope = None
+        is_array = None
         if isinstance(inferred, tuple):
             struct_scope, inferred = inferred[1], inferred[0]
+        
+        else:
+            is_array = inferred.size is not None
 
         self._check_declaration(stmt.decl_stmt, scope)
         if inferred.num == 0:
@@ -308,6 +312,8 @@ class Semantic(TypeInferenceMixin):
         if symbol.zontype.num == 0:
             symbol.zontype.name = inferred.name
             symbol.zontype.num  = inferred.num
+            if is_array: symbol.zontype.size = inferred.size
+
         elif not self._types_compatible(symbol.zontype.num, inferred.num):
             err = (
                 stmt.assign_stmt.value.stmts[stmt.assign_stmt.value.give_address].value.span
@@ -323,6 +329,10 @@ class Semantic(TypeInferenceMixin):
                 [(err, "this expression returns `{found_type}`, but `{name}` expects `{expected_type}`")],
             )
             return
+
+        elif inferred.size > symbol.zontype.size:
+            # ERROR un array(litera, retorno o variable) no puede pasarse si es mayor a su destino solo si es menor o igual
+            pass
 
         symbol.is_empty = False
         if struct_scope is not None:
@@ -420,11 +430,12 @@ class Semantic(TypeInferenceMixin):
             return
 
         # Adjust types dynamically based on variable nature (array vs scalar)
-        expected_type_num = symbol.zontype.get_array_element_type()[0] if is_array else symbol.zontype.num
+        expected_type_num, expected_type_name = symbol.zontype.get_array_element_type() if is_array else (symbol.zontype.num, symbol.zontype.name)
 
         if not is_array and symbol.zontype.num == 0:
             symbol.zontype.name = value_type.name
             symbol.zontype.num  = value_type.num
+
         elif not self._types_compatible(expected_type_num, value_type.num):
             err = (
                 node.value.stmts[node.value.give_address].value.span
@@ -432,7 +443,7 @@ class Semantic(TypeInferenceMixin):
                 else node.value.span
             )
             self._diag.emit(ErrorCode.E3006,
-                {"name": name, "expected_type": symbol.zontype.name, "found_type": value_type.name},
+                {"name": name, "expected_type": expected_type_name, "found_type": value_type.name},
                 [node.span],
                 [(err, "this expression returns `{found_type}`, but `{name}` expects `{expected_type}`")])
             return
