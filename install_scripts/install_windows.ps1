@@ -22,7 +22,7 @@ $InstallDir = Join-Path $env:USERPROFILE '.zonetic'
 $ZoncDir    = Join-Path $InstallDir '.zonc'
 $ZonvmDir   = Join-Path $InstallDir '.zonvm'
 $ScriptsDir = Join-Path $ZoncDir 'scripts'
-$Launcher   = Join-Path $ScriptsDir 'zon_launcher.ps1'
+$Launcher   = Join-Path $ScriptsDir 'zon.ps1'
 $ZonScript  = Join-Path $ScriptsDir 'zon.ps1'
 
 $ZoncRepo  = 'https://github.com/alve-dev/zonetic-lang-tree-walker-version.git'
